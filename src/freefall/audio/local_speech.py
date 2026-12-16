@@ -347,6 +347,10 @@ class Model:
             return ""
         # The loaded model is shared. Override its default only for this utterance.
         options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
+        # Short Chinese commands with English app names are easy to misclassify.
+        # Whisper accepts an explicit zh token, skipping its language detection pass.
+        if language_hint == "zh" and MODELS[self.spec].kind == "whisper":
+            options = {"language": "zh"}
         return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
 
 

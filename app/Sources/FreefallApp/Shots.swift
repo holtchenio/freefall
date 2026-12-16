@@ -29,6 +29,47 @@ enum Shots {
         let state = sample()
         let w: NSWindow
         switch name {
+        case "popover-status":
+            // Exercise the real menu-bar path, including the conflict message and history.
+            state.tasks.removeFirst()
+            state.mode = .guide
+            state.label = .idle
+            state.shortcutNote = SystemShortcuts.note(state.companion.talk)
+            state.brainReportsVoiceLocal = true
+            state.provider = "DeepSeek"
+            state.tasks[0].title = "打开 ChatGPT"
+            state.tasks[1].title = "往下滚动"
+            state.tasks[2].title = "切换到下一个标签页"
+            let delegate = AppDelegate()
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            item.button?.image = StatusIcon.image(running: false)
+            delegate.statusItem = item
+            delegate.refreshIndicator()
+            delegate.popover.delegate = delegate
+            delegate.popover.animates = false
+            delegate.popover.appearance = app.appearance
+            keep.append(delegate)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                delegate.togglePopover()
+                guard let window = delegate.popover.contentViewController?.view.window ?? delegate.commandPanel,
+                      let content = delegate.popover.contentViewController?.view ?? delegate.commandPanel?.contentView,
+                      let screen = window.screen else { exit(2) }
+                if let i = argv.firstIndex(of: "--frame-file"), i + 1 < argv.count {
+                    try? String(window.windowNumber).write(toFile: argv[i + 1], atomically: true, encoding: .utf8)
+                }
+                let frame = window.convertToScreen(content.convert(content.bounds, to: nil))
+                print("menu content", frame, "visible", screen.visibleFrame)
+                guard screen.visibleFrame.contains(frame) else { exit(3) }
+                // A late task reply must not displace the input field above the screen.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    state.showAnswer(String(repeating: "长回答。\n", count: 100))
+                    content.layoutSubtreeIfNeeded()
+                    if window.convertToScreen(content.convert(content.bounds, to: nil)) != frame { exit(4) }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { exit(0) }
+            app.run()
+            return
         case "popover", "popover-demo":
             if name == "popover-demo" {  // the Demo model with a Codex CLI signed in
                 state.provider = "Demo"

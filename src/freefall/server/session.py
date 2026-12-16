@@ -257,6 +257,7 @@ class Session:
         self.confirmations = getattr(cfg, "confirmations", True)
         # The client's OS from session.create (macos, windows, linux); None
         # until a client names one: the brain's own OS (platforms.py).
+        self.response_speed = None
         self.platform = None
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
         self.last_error = None
@@ -394,6 +395,10 @@ class Session:
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
         self.platform = platform
+        speed = data.get("response_speed")
+        if speed not in (None, "fast", "careful"):
+            raise ValueError("invalid response_speed")
+        self.response_speed = speed
         if data.get("app_notes") is False:
             self.app_notes = False
         await self.emit(
@@ -800,7 +805,10 @@ class Session:
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
-                app_response_timeout_s=cfg.app_response_timeout_s,
+                # Bound only the wait for a visual response. Keep the configured
+                # timeout by default, and never shorten confirmation deadlines.
+                app_response_timeout_s=cfg.app_response_timeout_s
+                * {"fast": 0.5, "careful": 1.5}.get(self.response_speed, 1.0),
                 coordinate_space=cfg.coordinate_space,
                 language=cfg.stt_language,
                 guide=guide,
@@ -902,6 +910,8 @@ class Session:
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
+            if user and resolve_platform(self.platform) == "macos":
+                intent = instant.mac_guidance(text, intent, guide=(mode or self.mode) == "guide")
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
         self.require_key(provider or self.cfg.provider)

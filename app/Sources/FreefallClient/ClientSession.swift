@@ -27,6 +27,8 @@ public struct SessionConfig {
     /// The companion flies to each pointer or element action. It flies
     /// alongside the action: the action never waits for it to land.
     public var flyToTargets = true
+    public enum ResponseSpeed: String { case careful, fast }
+    public var responseSpeed: ResponseSpeed?
     /// Stop a running command when the user touches the mouse or keyboard.
     /// nil = by mode: on for drive and dry-run, off for background (the user
     /// keeps working while Freefall acts inside another app; Esc twice still
@@ -300,6 +302,8 @@ public final class ClientSession {
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
+            o["platform"] = .string("macos")
+            if let speed = config.responseSpeed { o["response_speed"] = .string(speed.rawValue) }
             data = .object(o)
         }
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))

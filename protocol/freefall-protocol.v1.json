@@ -147,6 +147,7 @@
         "drive_consent": {"type": "boolean"},
         "capture": {"enum": ["screen", "app"]},
         "confirmations": {"type": "boolean"},
+        "response_speed": {"enum": ["careful", "fast"], "description": "Optional visual response wait after an action, 1.5x or 0.5x the configured timeout. Omit for normal speed. Does not affect confirmations."},
         "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."},
         "app_notes": {"type": "boolean"}
       },

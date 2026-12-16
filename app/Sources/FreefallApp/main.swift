@@ -30,9 +30,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
     /// Built-in updates (design: src/freefall/update.py): nothing is asked until the user clicks
-    /// "Check for Updates…" or turns on the daily check.
+    /// String(localized: "Check for Updates…") or turns on the daily check.
     var updates: UpdateController?
-    let updateItem = NSMenuItem(title: "Check for Updates…", action: nil, keyEquivalent: "")
+    let updateItem = NSMenuItem(title: String(localized: "Check for Updates…"), action: nil, keyEquivalent: "")
 
     /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
     /// (Cmd+V, Cmd+C, Cmd+A, Cmd+Z) through the main menu's key equivalents. Without one,
@@ -45,18 +45,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         updateItem.action = #selector(UpdateController.menuAction)
         appMenu.addItem(updateItem)
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Freefall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: String(localized: "Quit Freefall"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
         let editItem = NSMenuItem()
-        let edit = NSMenu(title: "Edit")
-        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        let edit = NSMenu(title: String(localized: "Edit"))
+        edit.addItem(withTitle: String(localized: "Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: String(localized: "Redo"), action: Selector(("redo:")), keyEquivalent: "Z")
         edit.addItem(.separator())
-        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: String(localized: "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: String(localized: "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: String(localized: "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: String(localized: "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit
         main.addItem(editItem)
         NSApp.mainMenu = main
@@ -82,8 +82,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         popover.behavior = .transient
         popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: PopoverView(
-            state: state, openSettings: { [weak self] in self?.show("settings") }, openHistory: { [weak self] in self?.show("history") }))
+        popover.animates = false
+        state.centerCommandWindow = { [weak self] in self?.showCommandPanel(centered: true) }
 
         state.overlay.model.visible = state.showBuddy
         state.overlay.model.followPointer = state.followCursor
@@ -128,10 +128,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// on screen and clear of the notch, else a floating window (CommandBox).
     func openCommandBox() {
         NSApp.activate(ignoringOtherApps: true)
-        if commandBoxPresentation == .popover, let b = statusItem?.button {
+        presentCommandBox()
+    }
+
+    private func presentCommandBox(clicked: Bool = false) {
+        if commandBoxPresentation(clicked: clicked) == .popover, let b = statusItem?.button {
             commandPanel?.close()
-            if !popover.isShown { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
-            return
+            guard !popover.isShown, let screen = b.window?.screen else { return }
+            let visible = screen.visibleFrame
+            let host = commandHost(visible: visible)
+            let size = host.view.frame.size
+            popover.contentViewController = host
+            popover.contentSize = size
+            popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+            // Check the content, excluding the arrow in the menu bar.
+            if let window = host.view.window,
+               visible.insetBy(dx: -1, dy: -1).contains(window.convertToScreen(host.view.convert(host.view.bounds, to: nil))) {
+                return
+            }
         }
         showCommandPanel()
     }
@@ -142,26 +156,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         SystemShortcuts.holds(s, symbolicHotKeys: AppState.symbolicHotKeys, keyboardSources: AppState.keyboardSources)
     }
 
-    var commandBoxPresentation: CommandBox.Presentation {
+    // A mouse-up on the button confirms it is visible even when AppKit
+    // has not yet updated the status item's window occlusion state.
+    func commandBoxPresentation(clicked: Bool = false) -> CommandBox.Presentation {
         guard let b = statusItem?.button, let w = b.window else { return .floating }
         let frame = w.convertToScreen(b.convert(b.bounds, to: nil))
         let screen = w.screen
         let notch = screen.flatMap { CommandBox.notch(leftArea: $0.auxiliaryTopLeftArea, rightArea: $0.auxiliaryTopRightArea) }
-        return CommandBox.presentation(button: frame, visible: w.occlusionState.contains(.visible),
+        return CommandBox.presentation(button: frame, visible: clicked || w.occlusionState.contains(.visible),
                                        screen: screen?.frame, notch: notch)
     }
 
-    func showCommandPanel() {
-        popover.performClose(nil)
-        if let p = commandPanel {
-            p.makeKeyAndOrderFront(nil)
-            return
-        }
-        let host = NSHostingController(rootView: PopoverView(
+    // Measure once per opening. SwiftUI must not grow the window upward when
+    // a warning, long answer or new task arrives while the popover is open.
+    private func commandHost(visible: CGRect) -> NSHostingController<PopoverView> {
+        let view = PopoverView(
             state: state, openSettings: { [weak self] in self?.show("settings") },
-            openHistory: { [weak self] in self?.show("history") }).background(P.surface))
+            openHistory: { [weak self] in self?.show("history") },
+            openShortcuts: { [weak self] in
+                self?.state.settingsPane = .shortcuts
+                self?.show("settings")
+            }, centerPanel: state.centerCommandWindow)
+        return MainActor.assumeIsolated { view.host(visibleHeight: visible.height) }
+    }
+
+    func showCommandPanel(centered: Bool = false) {
+        let screen = popover.contentViewController?.view.window?.screen
+            ?? (commandPanel?.isVisible == true ? commandPanel?.screen : nil)
+            ?? statusItem?.button?.window?.screen ?? NSScreen.main
+        popover.performClose(nil)
+        guard let screen else { return }
+        commandPanel?.close()
+        let host = commandHost(visible: screen.visibleFrame)
+        let size = host.view.frame.size
         let p = NSPanel(contentViewController: host)
-        p.styleMask = [.titled, .closable, .fullSizeContentView]
+        p.styleMask = [.titled, .closable]
+        p.setContentSize(size)
         p.title = "Freefall"
         p.titleVisibility = .hidden
         p.titlebarAppearsTransparent = true
@@ -169,10 +199,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
         p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        p.setAccessibilityLabel("Freefall command box")
-        if let screen = NSScreen.main {
-            p.setFrameOrigin(CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: screen.visibleFrame))
-        }
+        p.setAccessibilityLabel(String(localized: "Freefall command box"))
+        let visible = screen.visibleFrame
+        let origin = centered
+            ? CGPoint(x: (visible.midX - p.frame.width / 2).rounded(), y: (visible.midY - p.frame.height / 2).rounded())
+            : CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: visible)
+        p.setFrameOrigin(origin)
+        NSApp.activate(ignoringOtherApps: true)
         commandPanel = p
         p.makeKeyAndOrderFront(nil)
     }
@@ -213,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.openShortcutNote = openProblem
         let held = systemHolds(talk)
         state.shortcutNote = !taken.isEmpty
-            ? "\(taken.joined(separator: " and ")) is already used by another app. Pick another shortcut."
+            ? String(localized: "\(taken.joined(separator: ", ")) is already used by another app. Pick another shortcut.")
             : (held ? SystemShortcuts.note(talk) : nil)
     }
 
@@ -231,16 +264,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
         if state.status == .connected {
-            item.length = NSStatusItem.variableLength
-            b.imagePosition = .imageLeading
-            b.title = " " + state.menuBarTitle
-            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
+            // A long idle title can push the icon behind the camera notch.
+            // Keep the disclosure in the tooltip and show the recipient while active.
+            let compact = b.window?.screen?.auxiliaryTopRightArea != nil && (!activity.isActive || popover.isShown)
+            item.length = compact ? NSStatusItem.squareLength : NSStatusItem.variableLength
+            b.imagePosition = compact ? .imageOnly : .imageLeading
+            b.title = compact ? "" : " " + state.menuBarTitle
+            b.toolTip = String(localized: "\(state.sendingText). Hold \(state.companion.talk.display) to talk.")
             b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
         } else {
             item.length = NSStatusItem.squareLength
             b.title = ""
             b.imagePosition = .imageOnly
-            b.toolTip = "Freefall: hold \(state.companion.talk.display) to talk. Not sending anything."
+            b.toolTip = String(localized: "Freefall: hold \(state.companion.talk.display) to talk. Not sending anything.")
             b.setAccessibilityLabel("Freefall\(word)")
         }
     }
@@ -252,7 +288,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             statusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
             return
         }
-        if popover.isShown { popover.performClose(nil) } else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
+        if popover.isShown {
+            popover.performClose(nil)
+        } else if commandPanel?.isVisible == true {
+            commandPanel?.close()
+        } else {
+            presentCommandBox(clicked: true)
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        // Do not move the anchor as a task starts. Restore its live label on close.
+        popover.contentViewController = nil
+        refreshIndicator()
     }
 
     /// Right-click (or Control-click) on the menu-bar icon.
@@ -265,17 +313,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             check.isEnabled = u.menuEnabled
             m.addItem(check)
             if let old = u.installer.rollbackVersion {
-                let back = NSMenuItem(title: "Go back to Freefall \(old)…", action: #selector(UpdateController.rollbackAction),
+                let back = NSMenuItem(title: String(localized: "Go back to Freefall \(old)…"), action: #selector(UpdateController.rollbackAction),
                                       keyEquivalent: "")
                 back.target = u
                 m.addItem(back)
             }
             m.addItem(.separator())
         }
-        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")
+        let settings = NSMenuItem(title: String(localized: "Settings…"), action: #selector(openSettingsWindow), keyEquivalent: ",")
         settings.target = self
         m.addItem(settings)
-        m.addItem(withTitle: "Quit Freefall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        m.addItem(withTitle: String(localized: "Quit Freefall"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         return m
     }
 
@@ -290,6 +338,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func show(_ name: String) {
         popover.performClose(nil)
+        commandPanel?.close()
         if let w = windows[name] {
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -324,15 +373,15 @@ enum AppWindows {
             style.insert(.fullSizeContentView)
         case "settings":
             view = AnyView(SettingsView(state: state))
-            title = "Settings"
+            title = String(localized: "Settings")
             style.insert(.fullSizeContentView)
         case "history":
             view = AnyView(HistoryView(state: state))
-            title = "History"
+            title = String(localized: "History")
             style.insert(.fullSizeContentView)
         case "disclosure":
             view = AnyView(DisclosureView(state: state, done: onboardingDone))
-            title = "What Freefall sends"
+            title = String(localized: "What Freefall sends")
         default:
             view = AnyView(PopoverView(state: state).background(.regularMaterial))
         }

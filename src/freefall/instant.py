@@ -1,4 +1,4 @@
-"""Instant commands: a small English grammar matched before any model call.
+"""Instant commands: a small multilingual grammar matched before any model call.
 
     open <app or folder>       -> open "<name>"
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
@@ -164,7 +164,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
+    kind: str  # open | scroll | press | click | type | repeat | say
     text: str = ""  # open: the name; type: the text
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -182,6 +182,120 @@ def _quoted(s: str) -> str | None:
     if len(s) >= 2 and s[0] == "“" and s[-1] == "”":
         return s[1:-1]
     return None
+
+
+# Only complete phrases become local commands. In particular, never turn the
+# first half of “打开微信然后发消息” into a launch. Keep aliases exact so
+# punctuation, quotes and extra instructions cannot disappear inside a name.
+_ZH_APPS = {
+    "chatgpt": "ChatGPT",
+    "chat gpt": "ChatGPT",
+    "chat g p t": "ChatGPT",
+    "微信": "WeChat",
+    "谷歌浏览器": "Google Chrome",
+    "谷歌 chrome": "Google Chrome",
+    "safari": "Safari",
+    "chrome": "Google Chrome",
+    "火狐浏览器": "Firefox",
+    "苹果浏览器": "Safari",
+    "safari浏览器": "Safari",
+    "备忘录": "Notes",
+    "日历": "Calendar",
+    "计算器": "Calculator",
+    "系统设置": "System Settings",
+    "终端": "Terminal",
+    "邮件": "Mail",
+    "文本编辑": "TextEdit",
+    "下载": "Downloads",
+    "下载文件夹": "Downloads",
+    "文稿": "Documents",
+    "桌面": "Desktop",
+    "应用程序": "Applications",
+    "vscode": "Visual Studio Code",
+    "vs code": "Visual Studio Code",
+}
+_ZH_NAV = {
+    "下一页": "page down",
+    "上一页": "page up",
+    "向下翻页": "page down",
+    "向上翻页": "page up",
+    "放大": "zoom in",
+    "缩小": "zoom out",
+    "撤销": "undo",
+    "撤销上一步": "undo",
+    "后退": "go back",
+    "返回上一页": "go back",
+    "前进": "go forward",
+    "刷新": "reload",
+    "刷新页面": "reload",
+    "查找": "find",
+    "页内查找": "find",
+    "新建标签页": "new tab",
+    "打开新标签页": "new tab",
+    "再来一次": "again",
+    "继续滚动": "keep scrolling",
+    "再多一点": "a little more",
+}
+_ZH_PREFIX = re.compile(r"^(?:(?:请|麻烦)\s*)?(?:(?:帮我|帮忙)\s*)?")
+_ZH_PAGES = "一二三四五六七八九十"
+
+
+def _chinese_command(request: str, platform: str | None) -> str | None:
+    """Translate a small, closed grammar, reusing the normal matcher and gate."""
+    s = _ZH_PREFIX.sub("", request).rstrip(" 。！!.").lower()
+    if s in _ZH_NAV:
+        return _ZH_NAV[s]
+    if m := re.fullmatch(r"(?:切换到|切到)?(上|下)(?:一)?个?标签(?:页)?", s):
+        return "next tab" if m[1] == "下" else "previous tab"
+    if m := re.fullmatch(r"(点击|单击|双击|右击|右键点击)(?:这里|这儿|一下)?", s):
+        return {"双击": "double click", "右击": "right click", "右键点击": "right click"}.get(m[1], "click")
+    if m := re.fullmatch(r"(?:往|向)?(上|下)(?:滚动?|滑动?)(一下|一点点?|一些)?", s):
+        direction = "down" if m[1] == "下" else "up"
+        return f"scroll {direction}" + (" a little" if m[2] else "")
+    if m := re.fullmatch(r"(?:往|向)?(上|下)(?:滚动?|滑动?|翻)\s*([一二三四五六七八九十两半]|[0-9]{1,2})\s*[页屏]", s):
+        count = m[2].replace("两", "二")
+        if count in _ZH_PAGES:
+            count = str(_ZH_PAGES.index(count) + 1)
+        return f"scroll {'down' if m[1] == '下' else 'up'} {'half a' if count == '半' else count} page"
+    if resolve_platform(platform) == "macos" and (m := re.fullmatch(r"(?:打开|启动)(?:一下)?\s*(.+)", s)):
+        name = m[1]
+        if name in _ZH_APPS:
+            return "open " + _ZH_APPS[name]
+        # Bare Latin app names only. No paths, URLs, or arbitrary Chinese clauses.
+        if re.fullmatch(r"[a-z][a-z0-9+-]*(?: [a-z0-9+-]+){0,3}", name):
+            return "open " + name
+    return None
+
+
+def mac_guidance(text: str, intent: Intent | None, *, guide: bool) -> Intent | None:
+    """Clarify ambiguous Mac requests and explain Chinese shortcuts in Guide."""
+    if len(text) > 120 or not re.search(r"[\u4e00-\u9fff]", text):
+        return intent
+    request = _ZH_PREFIX.sub("", text.strip()).rstrip(" 。！!.").lower()
+    # Background can route an untargeted quit to a previously used app.
+    if re.fullmatch(r"(?:关闭|退出|关掉)(?:一下)?浏览器", request):
+        return Intent("say", text="请指明要退出的浏览器，例如“退出 Safari”。只关当前标签页可按 ⌘W。")
+    # Freefall's own windows are normally excluded from screenshots. Never
+    # ask the planner to drag an unrelated window for this spoken request.
+    if re.fullmatch(
+        r"(?:把|将)?\s*freefall\s*(?:的)?(?:窗口|弹窗|面板)?(?:居中|(?:移动|移|放|挪)到(?:屏幕)?(?:中间|中央|中心)来?)",
+        request,
+    ):
+        return Intent("say", text="请打开 Freefall 菜单，点击齿轮左边的居中按钮。")
+    if not guide or intent is None or not _chinese_command(request, "macos"):
+        return intent
+    if intent.kind == "open":
+        return Intent("say", text=f"按 ⌘空格键，输入 {intent.text}，再按回车。引导模式下需要你自己操作。")
+    if intent.kind == "press":
+        chord = "+".join(intent.keys).replace("cmd", "⌘")
+        return Intent("say", text=f"在目标应用中按 {chord}。引导模式不会代你按键。")
+    if intent.kind in ("scroll", "repeat"):
+        direction = "上" if (intent.dy or intent.pages) < 0 else "下"
+        return Intent("say", text=f"把鼠标移到要浏览的区域，向{direction}滚动。")
+    if intent.kind == "click":
+        action = "双击" if intent.count == 2 else "右键点击" if intent.button == "right" else "单击"
+        return Intent("say", text=f"把鼠标移到目标上，然后{action}。")
+    return intent
 
 
 def match(
@@ -206,6 +320,9 @@ def match(
     # Do this before stripping sentence punctuation: a final dot or ! may
     # belong to the address. Keep multi-part requests on the planner path.
     request = _POLITE.sub("", text.strip())
+    if re.search(r"[\u4e00-\u9fff]", request):
+        if translated := _chinese_command(request, platform):
+            request = translated
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
@@ -371,6 +488,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
     if k == "press":
         return ["press " + "+".join(intent.keys)]
+    if k == "say":
+        return ["say " + quote(intent.text)]
     if k == "type":
         return ["type " + quote(intent.text)]
     if k == "open":
